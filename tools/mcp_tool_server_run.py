@@ -31,7 +31,12 @@ class MCPServerRunMixin:
     async def _cancel_waiters(*tasks: asyncio.Task) -> None:
         for t in tasks:
             if not t.done():
-                t.cancel()
+                try:
+                    t.cancel()
+                except RuntimeError:
+                    # Task is done-but-unschedulable (cancelled from a loop
+                    # teardown race); awaiting it can't hang — move on.
+                    continue
                 try:
                     await t
                 except (asyncio.CancelledError, Exception):

@@ -34,6 +34,11 @@ _stdio_pgids: dict[int, int] = {}
 # never killed.  None entries are dropped: a capture that raced the child's exit keeps
 # the legacy best-effort behaviour.
 _stdio_starttimes: dict[int, int] = {}  # pid -> leader start ticks
+# Monotonic timestamps of when each stdio PID was spawned, used by _take_reapable_pids to
+# apply a grace period so rapid reconnects don't reap their own fresh spawns.
+_stdio_spawn_times: dict[int, float] = {}
+# Grace window (seconds) protecting a just-spawned child from the orphan sweep.
+_STDIO_REAP_GRACE_SECONDS = 5.0
 
 
 def _leader_start_time(pid: int) -> Optional[int]:
@@ -251,16 +256,29 @@ def _take_reapable_pids(include_active: bool, server_name: Optional[str]) -> tup
     def _owned(entries: dict[int, str]) -> dict[int, str]:
         return {pid: owner for pid, owner in entries.items() if server_name is None or owner == server_name}
 
+    _now = time.monotonic()
     with _core._lock:
-        pids = _owned({opid: _orphan_stdio_pid_servers.get(opid, "orphan") for opid in _orphan_stdio_pids})
+        # Skip orphans spawned inside the grace window: they stay in the set for the next
+        # sweep (a rapid reconnect must not kill its own fresh spawns). Entries with no
+        # recorded timestamp predate the ledger and reap as before.
+        fresh = {
+            opid for opid in _orphan_stdio_pids
+            if (_now - _stdio_spawn_times.get(opid, 0.0)) < _STDIO_REAP_GRACE_SECONDS
+        }
+        pids = _owned({
+            opid: _orphan_stdio_pid_servers.get(opid, "orphan")
+            for opid in _orphan_stdio_pids - fresh
+        })
         _orphan_stdio_pids.difference_update(pids)
         for opid in pids:
             _orphan_stdio_pid_servers.pop(opid, None)
+            _stdio_spawn_times.pop(opid, None)
         if include_active:
             active = _owned(_stdio_pids)
             pids.update(active)
             for pid in active:
                 _stdio_pids.pop(pid, None)
+                _stdio_spawn_times.pop(pid, None)
         pgids = {pid: _stdio_pgids.pop(pid) for pid in pids if pid in _stdio_pgids}
         starts = {pid: _stdio_starttimes.pop(pid) for pid in pids if pid in _stdio_starttimes}
     return pids, pgids, starts

@@ -389,10 +389,21 @@ def _reclaim_orphaned_leases() -> None:
 def _max_live_sessions() -> int:
     try:
         from hermes_cli.active_sessions import coerce_max_concurrent_sessions
+        from hermes_cli.config_defaults import DEFAULT_CONFIG
+
         cfg = _load_cfg() or {}
-        raw = cfg.get("max_live_sessions")
-        if raw is None and isinstance(gateway_cfg := cfg.get("gateway"), dict):
-            raw = gateway_cfg.get("max_live_sessions")
+        gateway_cfg = cfg.get("gateway")
+        if not isinstance(gateway_cfg, dict):
+            gateway_cfg = {}
+        # _load_cfg intentionally skips the DEFAULT_CONFIG merge, so an absent
+        # key must fall back here or the shipped default never applies. An
+        # explicit 0/null still disables the sweep.
+        if "max_live_sessions" in cfg:
+            raw = cfg["max_live_sessions"]
+        elif "max_live_sessions" in gateway_cfg:
+            raw = gateway_cfg["max_live_sessions"]
+        else:
+            raw = DEFAULT_CONFIG.get("max_live_sessions")
         coerced = coerce_max_concurrent_sessions(raw, key="max_live_sessions")
         return int(coerced) if coerced else 0
     except Exception:
