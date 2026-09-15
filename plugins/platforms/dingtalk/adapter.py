@@ -747,6 +747,39 @@ class _IncomingHandler(dingtalk_stream.ChatbotHandler if DINGTALK_STREAM_AVAILAB
             logger.exception("[%s] Error processing incoming message", self._adapter.name)
 
 
+def _dingtalk_signed_webhook_url(webhook_url, extra):
+    """Append DingTalk custom robot timestamp/sign when a secret is configured."""
+    import base64
+    import hashlib
+    import hmac
+    import time
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    extra = extra or {}
+    secret_env = str(extra.get("webhook_secret_env") or "DINGTALK_WEBHOOK_SECRET")
+    secret = str(extra.get("webhook_secret") or os.getenv(secret_env, "")).strip()
+    if not secret:
+        return webhook_url
+
+    timestamp = str(round(time.time() * 1000))
+    string_to_sign = f"{timestamp}\n{secret}"
+    digest = hmac.new(
+        secret.encode("utf-8"),
+        string_to_sign.encode("utf-8"),
+        hashlib.sha256,
+    ).digest()
+    sign = base64.b64encode(digest).decode("utf-8")
+
+    parts = urlsplit(webhook_url)
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if key not in {"timestamp", "sign"}
+    ]
+    query.extend([("timestamp", timestamp), ("sign", sign)])
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+
 async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_files=None, force_document=False):
     """Out-of-process delivery (standalone_sender_fn) via the static robot webhook (DINGTALK_WEBHOOK_URL / extra
     ``webhook_url``) — per-session webhooks aren't available to cron jobs."""
@@ -759,6 +792,7 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
     webhook_url = (getattr(pconfig, "extra", {}) or {}).get("webhook_url") or _get_scoped_secret("DINGTALK_WEBHOOK_URL", "")
     if not webhook_url:
         return send_error("DingTalk not configured. Set DINGTALK_WEBHOOK_URL env var or webhook_url in dingtalk platform extra config.")
+    webhook_url = _dingtalk_signed_webhook_url(webhook_url, getattr(pconfig, "extra", {}) or {})
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(webhook_url, json={"msgtype": "text", "text": {"content": message}})
