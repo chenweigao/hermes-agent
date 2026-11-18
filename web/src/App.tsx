@@ -473,10 +473,24 @@ export default function App() {
     () => partitionSidebarNav(builtinNav, manifests),
     [builtinNav, manifests],
   );
-  const routes = useMemo(
-    () => buildRoutes(builtinRoutes, manifests),
-    [builtinRoutes, manifests],
-  );
+  const routes = useMemo(() => {
+    const built = buildRoutes(builtinRoutes, manifests);
+    // Manifests arrive asynchronously, so on the first render of a cold visit (no sessionStorage
+    // cache to seed from) `byOverride.get("/")` inside buildRoutes cannot have resolved yet and the
+    // builtin RootRedirect is emitted for "/". RootRedirect navigates away on its very first render,
+    // which wins that race permanently: a plugin declaring `tab.override: "/"` is then unreachable
+    // by loading the root URL, even though the override works fine once navigation happens from
+    // inside the app. Dropping the "/" route for the load window lets it fall through to the
+    // catch-all below, whose UnknownRouteFallback already renders null while pluginsLoading and
+    // redirects to /sessions once loading finishes with nothing claiming "/". This reuses that
+    // existing gate rather than adding a second one — gating RootRedirect itself would mean either
+    // threading a prop through BUILTIN_ROUTES_CORE (a Record of prop-less ComponentType) or calling
+    // usePlugins() a second time, and a second hook instance fetches independently, so it could flip
+    // to loaded a tick before App's manifests update and navigate away anyway.
+    const rootClaimedByPlugin = manifests.some((m) => m.tab.override === "/");
+    if (!pluginsLoading || rootClaimedByPlugin) return built;
+    return built.filter((r) => r.path !== "/");
+  }, [builtinRoutes, manifests, pluginsLoading]);
   const pluginTabMeta = useMemo(
     () =>
       manifests
