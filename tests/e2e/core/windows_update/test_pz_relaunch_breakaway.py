@@ -119,6 +119,43 @@ def _verdict(run: Run) -> dict:
     return {}
 
 
+_DIAG = r'''
+import json, os, sys
+from pathlib import Path
+root = Path(sys.argv[1]); sys.path.insert(0, str(root))
+out = {"exe": sys.executable, "prefix": sys.prefix, "base_prefix": sys.base_prefix}
+try:
+    from pm import environments as e
+    from hermes_cli.steward import read_install_stamp
+    from hermes_constants import _get_platform_default_hermes_home
+    import pm
+    out.update(installs_root=str(e.installs_root()), key=e.install_key(root),
+               default_home=str(_get_platform_default_hermes_home()),
+               owner=str(e.owning_home_root(root)), stamp=read_install_stamp(root),
+               current=pm.venv_is_current(project_root=root), named=str(e.named_install_state_dir()),
+               cands=[str(c) for c in (root.parent, _get_platform_default_hermes_home())
+                      if (c / "installs" / e.install_key(root) / "facts.json").is_file()])
+except Exception as exc:
+    out["error"] = repr(exc)
+print(json.dumps(out, default=str))
+'''
+
+
+def _diag(m, task_home) -> str:
+    from hermes_cli._launchers import _launcher_python
+
+    py = _launcher_python(m.hermes_exe)
+    listing = {str(p.relative_to(m.hermes_home)): p.is_file()
+               for p in (m.hermes_home / "installs").glob("*/facts.json")} if (m.hermes_home / "installs").is_dir() else {}
+    try:
+        r = subprocess.run([str(py), "-I", "-c", _DIAG, str(m.install_dir)], env=m.env({"HERMES_HOME": str(task_home)}),
+                           capture_output=True, timeout=120)
+        probe = _decode(r.stdout + r.stderr)[-3000:]
+    except Exception as exc:
+        probe = repr(exc)
+    return json.dumps({"launcher_python": str(py), "facts": listing, "probe": probe})
+
+
 @pytest.fixture(scope="module")
 def journey(tmp_path_factory):
     jobs: list[int] = []
@@ -132,6 +169,7 @@ def journey(tmp_path_factory):
                 task_home = m.profile / "task-home"
                 write_hermes_home(task_home, srv.base_url)
                 (task_home / ".skip_upstream_prompt").write_text("", encoding="utf-8")
+                print("RESULT diag " + _diag(m, task_home), flush=True)
                 with m.gateway_phase():
                     for leg in ("relaunch", "control"):
                         r = j.step(leg, lambda leg=leg: _ensure_under_host_job(m, task_home, f"ensure-{leg}"))
