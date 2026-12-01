@@ -138,6 +138,21 @@ try:
 except Exception as exc:
     out["error"] = repr(exc)
 print(json.dumps(out, default=str))
+trace = []
+def prof(frame, event, arg):
+    f = frame.f_code.co_filename
+    if event == "return" and ("venv_sync" in f or "environments" in f):
+        trace.append(f"{os.path.basename(f)}:{frame.f_code.co_name}:{frame.f_lineno} -> {arg!r}"[:300])
+sys.argv = [str(root.parent / "bin" / "hermes.exe"), "gateway", "ensure", "--json"]
+from hermes_cli import venv_sync as v
+sys.setprofile(prof)
+try:
+    res = v.prepare_launch(root, sys.argv[1:])
+except BaseException as exc:
+    res = repr(exc)
+sys.setprofile(None)
+print("PREPARE", res)
+print("\n".join(trace[-60:]))
 '''
 
 
@@ -150,7 +165,7 @@ def _diag(m, task_home) -> str:
     try:
         r = subprocess.run([str(py), "-I", "-c", _DIAG, str(m.install_dir)], env=m.env({"HERMES_HOME": str(task_home)}),
                            capture_output=True, timeout=120)
-        probe = _decode(r.stdout + r.stderr)[-3000:]
+        probe = _decode(r.stdout + r.stderr)[-12000:]
     except Exception as exc:
         probe = repr(exc)
     return json.dumps({"launcher_python": str(py), "facts": listing, "probe": probe})
@@ -169,7 +184,6 @@ def journey(tmp_path_factory):
                 task_home = m.profile / "task-home"
                 write_hermes_home(task_home, srv.base_url)
                 (task_home / ".skip_upstream_prompt").write_text("", encoding="utf-8")
-                print("RESULT diag " + _diag(m, task_home), flush=True)
                 with m.gateway_phase():
                     for leg in ("relaunch", "control"):
                         r = j.step(leg, lambda leg=leg: _ensure_under_host_job(m, task_home, f"ensure-{leg}"))
@@ -182,6 +196,9 @@ def journey(tmp_path_factory):
                                 {"rc": r.returncode, "relaunched": _RELAUNCH_MARK in r.stdout,
                                  "verdict": _verdict(r)}, indent=1), encoding="utf-8")
                     m.kill_owned()
+                d = _diag(m, task_home)
+                print("RESULT diag " + d, flush=True)
+                (m.logs / "RESULT-diag.json").write_text(d, encoding="utf-8")
             yield j
         finally:
             k = _k32()
