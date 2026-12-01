@@ -138,6 +138,9 @@ try:
 except Exception as exc:
     out["error"] = repr(exc)
 print(json.dumps(out, default=str))
+print("CONDS", json.dumps({"git": (root / ".git").exists(), "pyproject": (root / "pyproject.toml").is_file(),
+      "lazy": os.environ.get("HERMES_DISABLE_LAZY_INSTALLS"), "env_hermes": sorted(k for k in os.environ if k.upper().startswith("HERMES")),
+      "root_list": sorted(p.name for p in root.iterdir())[:80]}))
 trace = []
 def prof(frame, event, arg):
     f = frame.f_code.co_filename
